@@ -20,6 +20,7 @@ Var LastX64
 Name    "${AppName}"
 OutFile "dt499sapi5_installer.exe"
 InstallDir "$PROGRAMFILES64\DECtalk 4.99 SAPI5"
+InstallDirRegKey HKLM "${UNINST_KEY}" "InstallLocation"
 
 Page components
 Page instfiles
@@ -73,6 +74,37 @@ UninstPage instfiles
   Pop $0
 !macroend
 
+!macro RemoveX86
+  ${If} ${FileExists} "$INSTDIR\ttseng.dll"
+    ExecWait '"$SYSDIR\regsvr32.exe" /s /u "$INSTDIR\ttseng.dll"'
+  ${EndIf}
+  SetRegView 32
+  !insertmacro UnregisterAllVoices
+  !insertmacro UnregisterDict
+  SetRegView Default
+  Delete /REBOOTOK "$INSTDIR\ttseng.dll"
+!macroend
+
+!macro RemoveX64
+  ${If} ${RunningX64}
+    ${If} ${FileExists} "$INSTDIR\ttseng64.dll"
+      ${DisableX64FSRedirection}
+      ExecWait '"$SYSDIR\regsvr32.exe" /s /u "$INSTDIR\ttseng64.dll"'
+      ${EnableX64FSRedirection}
+    ${EndIf}
+    SetRegView 64
+    !insertmacro UnregisterAllVoices
+    !insertmacro UnregisterDict
+    SetRegView Default
+  ${EndIf}
+  Delete /REBOOTOK "$INSTDIR\ttseng64.dll"
+!macroend
+
+!macro RemoveVoiceManager
+  Delete "$DESKTOP\DECtalk 4.99 Voice Manager.lnk"
+  Delete "$INSTDIR\dtvoicemgr.exe"
+!macroend
+
 !macro RegisterDict
   WriteRegStr HKLM "${DICT_KEY}" "MainDict" "$INSTDIR\dtalk_us.dic"
 !macroend
@@ -96,7 +128,7 @@ Section "X86" SecX86
   File "dist\ttseng.dll"
   ExecWait '"$SYSDIR\regsvr32.exe" /s "$INSTDIR\ttseng.dll"' $0
   ${If} $0 <> 0
-    MessageBox MB_OK|MB_ICONEXCLAMATION "Couldn't register ttseng.dll (regsvr32 returned $0)."
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Couldn't register ttseng.dll (regsvr32 returned $0)." /SD IDOK
   ${EndIf}
   SetRegView 32
   !insertmacro RegisterAllVoices
@@ -111,7 +143,7 @@ Section "X64" SecX64
   ExecWait '"$SYSDIR\regsvr32.exe" /s "$INSTDIR\ttseng64.dll"' $0
   ${EnableX64FSRedirection}
   ${If} $0 <> 0
-    MessageBox MB_OK|MB_ICONEXCLAMATION "Couldn't register ttseng64.dll (regsvr32 returned $0)."
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Couldn't register ttseng64.dll (regsvr32 returned $0)." /SD IDOK
   ${EndIf}
   SetRegView 64
   !insertmacro RegisterAllVoices
@@ -119,10 +151,22 @@ Section "X64" SecX64
   SetRegView Default
 SectionEnd
 
-Section "DECtalk Voice Manager"
+Section "DECtalk Voice Manager" SecVoiceManager
   SetOutPath $INSTDIR
   File "dist\dtvoicemgr.exe"
-CreateShortcut "$DESKTOP\DECtalk 4.99 Voice Manager.lnk" "$INSTDIR\dtvoicemgr.exe"
+  CreateShortcut "$DESKTOP\DECtalk 4.99 Voice Manager.lnk" "$INSTDIR\dtvoicemgr.exe"
+SectionEnd
+
+Section -"Leftovers"
+  ${IfNot} ${SectionIsSelected} ${SecX86}
+    !insertmacro RemoveX86
+  ${EndIf}
+  ${IfNot} ${SectionIsSelected} ${SecX64}
+    !insertmacro RemoveX64
+  ${EndIf}
+  ${IfNot} ${SectionIsSelected} ${SecVoiceManager}
+    !insertmacro RemoveVoiceManager
+  ${EndIf}
 SectionEnd
 
 Section -"MainSection"
@@ -184,39 +228,19 @@ FunctionEnd
 Function un.onInit
   SetShellVarContext all
   MessageBox MB_YESNO|MB_ICONQUESTION \
-    "Are you sure you want to remove ${AppName} from your computer?" IDYES +2
+    "Are you sure you want to remove ${AppName} from your computer? Custom voices made in the DECtalk Voice Manager are removed too; export them first to keep them." /SD IDYES IDYES +2
   Quit
 FunctionEnd
 
 
 Section "Uninstall"
-  ${If} ${RunningX64}
-    ${If} ${FileExists} "$INSTDIR\ttseng64.dll"
-      ${DisableX64FSRedirection}
-      ExecWait '"$SYSDIR\regsvr32.exe" /s /u "$INSTDIR\ttseng64.dll"'
-      ${EnableX64FSRedirection}
-    ${EndIf}
-    SetRegView 64
-    !insertmacro UnregisterAllVoices
-    !insertmacro UnregisterDict
-    SetRegView Default
-  ${EndIf}
-
-  ${If} ${FileExists} "$INSTDIR\ttseng.dll"
-    ExecWait '"$SYSDIR\regsvr32.exe" /s /u "$INSTDIR\ttseng.dll"'
-  ${EndIf}
-  SetRegView 32
-  !insertmacro UnregisterAllVoices
-  !insertmacro UnregisterDict
-  SetRegView Default
+  !insertmacro RemoveX64
+  !insertmacro RemoveX86
 
   DeleteRegKey HKLM "${UNINST_KEY}"
 
-  Delete "$DESKTOP\DECtalk 4.99 Voice Manager.lnk"
-  Delete "$INSTDIR\dtvoicemgr.exe"
-  Delete "$INSTDIR\ttseng.dll"
-  Delete "$INSTDIR\ttseng64.dll"
+  !insertmacro RemoveVoiceManager
   Delete "$INSTDIR\dtalk_us.dic"
   Delete "$INSTDIR\${UninstallerName}"
-  RMDir  "$INSTDIR"
+  RMDir /REBOOTOK "$INSTDIR"
 SectionEnd
