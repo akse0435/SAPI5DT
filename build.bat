@@ -436,7 +436,7 @@ rem Lines starting with three colons become build\_prepare.ps1 and cannot contai
 :::  </PropertyGroup>
 :::  <ItemDefinitionGroup>
 :::    <ClCompile>
-:::      <PreprocessorDefinitions>NDEBUG;WIN32;_WINDOWS;_MBCS;_CRT_SECURE_NO_WARNINGS</PreprocessorDefinitions>
+:::      <PreprocessorDefinitions>NDEBUG;WIN32;_WINDOWS;_MBCS;_CRT_SECURE_NO_WARNINGS;DTV_READ_OLD_LINES</PreprocessorDefinitions>
 :::      <Optimization>MinSpace</Optimization>
 :::      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
 :::      <PrecompiledHeader>NotUsing</PrecompiledHeader>
@@ -454,6 +454,7 @@ rem Lines starting with three colons become build\_prepare.ps1 and cannot contai
 :::  </ItemDefinitionGroup>
 :::  <ItemGroup>
 :::    <ClCompile Include="$(ProjectDir)..\..\dtvoicemgr.c" />
+:::    <ClCompile Include="$(ProjectDir)..\..\dtvfile.c" />
 :::  </ItemGroup>
 :::  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 :::</Project>

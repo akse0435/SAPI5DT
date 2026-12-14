@@ -1,4 +1,5 @@
 /* DECtalk Voice Manager: design custom DECtalk voices and register them as SAPI5 voices. */
+/* Voice files (.dtv) are read and written by dtvfile.c, shared with the DECtalk NVDA add-ons. */
 /* Parameter codes come from cmd/c_us_cde.h, limits from ph/ph_vdefi.c, defaults from ph/p_us_vdf_dectalk43.c. */
 /* Builds as C with Visual Studio 6 and Visual Studio 2022. */
 
@@ -19,6 +20,7 @@
 #include <sapi.h>
 #include <stdlib.h>
 #include <string.h>
+#include "dtvfile.h"
 
 /* ------------------------------------------------------------------------- */
 /* Compatibility shims for the Visual Studio 6 headers                       */
@@ -64,7 +66,6 @@ static const GUID DTVM_IID_ISpObjectToken =
 #define DT_CLSID    "{33954DF7-7F4C-4027-8022-3B3474490393}"
 #define KEY_PREFIX  "DECtalk"
 #define DISP_PREFIX "DECtalk "
-#define DTV_MAGIC   "DECtalkVoice"
 
 typedef struct
 {
@@ -148,6 +149,7 @@ typedef struct
 	char key[MAXNAME + 16];          /* registry key name under Tokens     */
 	int  base;                       /* index into g_voice                 */
 	int  val[NPARAM];
+	int  ft;                         /* spectral tilt from a file, or -1   */
 } VOICEREC;
 
 static VOICEREC g_store[MAXVOICES];
@@ -191,14 +193,6 @@ static void loadDefaults(int base, int *val)
 {
 	int i;
 	for (i = 0; i < NPARAM; i++) val[i] = g_default[base][i];
-}
-
-static int findVoice(const char *id)
-{
-	int i;
-	for (i = 0; i < NVOICE; i++)
-		if (lstrcmpiA(id, g_voice[i].id) == 0) return i;
-	return -1;
 }
 
 static void trim(char *s)
@@ -448,6 +442,8 @@ static BOOL writeVoiceView(const VOICEREC *v, REGSAM view)
 	/* ap and pr double as the nominal pitch and range the engine scales against. */
 	regSetDword(token, "VoicePitch", (DWORD)v->val[2]);
 	regSetDword(token, "VoiceRange", (DWORD)v->val[3]);
+	/* Not used by the engine; kept for export. */
+	regSetDword(token, "VoiceTilt", (DWORD)v->ft);
 
 	if (RegCreateKeyExA(token, "Attributes", 0, NULL, 0,
 						KEY_READ | KEY_WRITE, NULL, &attrs, NULL) == ERROR_SUCCESS)
@@ -596,6 +592,9 @@ static void storeLoad(void)
 			loadDefaults(r->base, r->val);
 			if (regGetStr(token, "VoiceParams", buf, sizeof(buf)))
 				parseDv(buf, r->val);
+			r->ft = -1;
+			if (regGetDword(token, "VoiceTilt", &dw) && dw <= 100)
+				r->ft = (int)dw;
 
 			g_count++;
 		}
@@ -619,24 +618,51 @@ static VOICEREC *storeFind(const char *name)
 /* .dtv export / import                                                      */
 /* ------------------------------------------------------------------------- */
 
+/* Spectral tilt per voice, which masonasons' importer requires. */
+static const int g_ft[NVOICE] = { 75, 75, 60, 100, 100, 75, 100, 0, 100 };
+
+/* Names are ANSI here and UTF-8 in .dtv files. */
+static void ansiToUtf8(const char *in, char *out, int cch)
+{
+	WCHAR w[MAXNAME * 2];
+	int   n = MultiByteToWideChar(CP_ACP, 0, in, -1, w, MAXNAME * 2);
+	if (n <= 0 || WideCharToMultiByte(CP_UTF8, 0, w, -1, out, cch, NULL, NULL) <= 0)
+		lstrcpynA(out, in, cch);
+}
+
+static void utf8ToAnsi(const char *in, char *out, int cch)
+{
+	WCHAR w[MAXNAME * 4];
+	int   n = MultiByteToWideChar(CP_UTF8, 0, in, -1, w, MAXNAME * 4);
+	if (n <= 0 || WideCharToMultiByte(CP_ACP, 0, w, -1, out, cch, NULL, NULL) <= 0)
+		lstrcpynA(out, in, cch);
+	out[cch - 1] = 0;
+}
+
 static BOOL exportDtv(const VOICEREC *v, const char *path)
 {
-	HANDLE f;
-	char   line[256];
-	DWORD  written;
-	int    i;
+	HANDLE    f;
+	dtv_voice d;
+	char      text[2048];
+	DWORD     written;
+	size_t    n;
+	int       i;
+
+	ZeroMemory(&d, sizeof(d));
+	ansiToUtf8(v->name, d.name, sizeof(d.name));
+	d.base = v->base;
+	for (i = 0; i < NPARAM; i++) d.value[i] = clampParam(i, v->val[i]);
+	d.ft = v->ft;
+	n = dtv_write(&d, g_ft[v->base], text, sizeof(text));
+	if (n >= sizeof(text)) return FALSE;
 
 	f = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
 					FILE_ATTRIBUTE_NORMAL, NULL);
 	if (f == INVALID_HANDLE_VALUE) return FALSE;
-
-	wsprintfA(line, "%s=1\r\nName=%s\r\nBase=%s\r\n",
-			  DTV_MAGIC, v->name, g_voice[v->base].id);
-	WriteFile(f, line, lstrlenA(line), &written, NULL);
-	for (i = 0; i < NPARAM; i++)
+	if (!WriteFile(f, text, (DWORD)n, &written, NULL) || written != n)
 	{
-		wsprintfA(line, "%s=%d\r\n", g_param[i].code, v->val[i]);
-		WriteFile(f, line, lstrlenA(line), &written, NULL);
+		CloseHandle(f);
+		return FALSE;
 	}
 	CloseHandle(f);
 	return TRUE;
@@ -644,12 +670,13 @@ static BOOL exportDtv(const VOICEREC *v, const char *path)
 
 static BOOL importDtv(const char *path, VOICEREC *out, char *err, int errcch)
 {
-	HANDLE f;
-	DWORD  size, read;
-	char  *text;
-	char  *line;
-	char  *next;
-	BOOL   magic = FALSE;
+	HANDLE      f;
+	DWORD       size, read;
+	char       *text;
+	dtv_voice   d;
+	const char *why = NULL;
+	BOOL        ok;
+	int         i, k;
 
 	f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
 					FILE_ATTRIBUTE_NORMAL, NULL);
@@ -672,65 +699,33 @@ static BOOL importDtv(const char *path, VOICEREC *out, char *err, int errcch)
 		lstrcpynA(err, "Out of memory.", errcch);
 		return FALSE;
 	}
-	ReadFile(f, text, size, &read, NULL);
-	text[read] = 0;
+	ok = ReadFile(f, text, size, &read, NULL);
 	CloseHandle(f);
-
-	ZeroMemory(out, sizeof(*out));
-	out->base = 0;
-	loadDefaults(0, out->val);
-
-	line = text;
-	while (line && *line)
-	{
-		char *eq;
-		next = strpbrk(line, "\r\n");
-		if (next) { *next = 0; next++; while (*next == '\r' || *next == '\n') next++; }
-
-		trim(line);
-		if (line[0] == 0 || line[0] == ';' || line[0] == '#') { line = next; continue; }
-
-		eq = strchr(line, '=');
-		if (eq == NULL) { line = next; continue; }
-		*eq = 0;
-		trim(line);
-		eq++;
-		trim(eq);
-
-		if (lstrcmpiA(line, DTV_MAGIC) == 0)
-			magic = TRUE;
-		else if (lstrcmpiA(line, "Name") == 0)
-			lstrcpynA(out->name, eq, sizeof(out->name));
-		else if (lstrcmpiA(line, "Base") == 0)
-		{
-			int v = findVoice(eq);
-			if (v < 0)
-			{
-				LocalFree(text);
-				lstrcpynA(err, "The file names a base voice this engine does not have.", errcch);
-				return FALSE;
-			}
-			out->base = v;
-			loadDefaults(v, out->val);
-		}
-		else
-		{
-			int k = findParam(line);
-			if (k >= 0) out->val[k] = clampParam(k, atoi(eq));
-		}
-		line = next;
-	}
+	ok = ok && dtv_parse(text, read, &d, &why);
 	LocalFree(text);
-
-	if (!magic)
+	if (!ok)
 	{
-		lstrcpynA(err, "That does not look like a DECtalk voice file.", errcch);
+		lstrcpynA(err, why ? why : "The file could not be read.", errcch);
 		return FALSE;
 	}
+
+	ZeroMemory(out, sizeof(*out));
+	utf8ToAnsi(d.name, out->name, sizeof(out->name));
+	trim(out->name);
 	if (out->name[0] == 0)
 	{
 		lstrcpynA(err, "The file does not name the voice.", errcch);
 		return FALSE;
+	}
+	/* Val (DECtalk Express and PC) starts out as Paul. */
+	out->base = d.base < NVOICE ? d.base : 0;
+	out->ft = d.ft >= 0 && d.ft <= 100 ? d.ft : -1;
+	loadDefaults(out->base, out->val);
+	for (i = 0; i < DTV_PARAMS; i++)
+	{
+		if (d.value[i] < 0) continue;
+		k = findParam(dtv_codes[i]);
+		if (k >= 0) out->val[k] = clampParam(k, d.value[i]);
 	}
 	makeKeyName(out->name, out->key, sizeof(out->key));
 	return TRUE;
@@ -884,6 +879,7 @@ typedef struct
 	BOOL     done;
 	BOOL     saved;
 	char     original[MAXNAME];
+	int      originalBase;
 	VOICEREC rec;
 } EDITOR;
 
@@ -1097,6 +1093,8 @@ static void editorOk(HWND hwnd)
 	VOICEREC *clash;
 
 	editorReadValues();
+	/* A new base voice brings its own spectral tilt. */
+	if (g_ed.rec.base != g_ed.originalBase) g_ed.rec.ft = -1;
 	if (g_ed.rec.name[0] == 0)
 	{
 		msg(hwnd, MB_ICONERROR, "The voice needs a name.");
@@ -1190,12 +1188,15 @@ static BOOL runEditor(HWND owner, const VOICEREC *existing)
 	{
 		g_ed.rec   = *existing;
 		g_ed.isNew = FALSE;
+		g_ed.originalBase = existing->base;
 		lstrcpynA(g_ed.original, existing->name, sizeof(g_ed.original));
 	}
 	else
 	{
 		g_ed.isNew    = TRUE;
 		g_ed.rec.base = 0;
+		g_ed.rec.ft   = -1;
+		g_ed.originalBase = -1;
 		loadDefaults(0, g_ed.rec.val);
 	}
 
