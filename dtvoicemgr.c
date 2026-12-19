@@ -614,6 +614,31 @@ static VOICEREC *storeFind(const char *name)
 	return NULL;
 }
 
+static void chooseKey(const char *name, const char *renamed, char *out, int cch)
+{
+	const VOICEREC *same = storeFind(name);
+	char number[8];
+	int  i, n;
+
+	if (same != NULL)
+	{
+		lstrcpynA(out, same->key, cch);
+		return;
+	}
+	makeKeyName(name, out, cch);
+	if (keyTaken(out)) return;
+	for (n = 2; n < 1000; n++)
+	{
+		if (renamed != NULL && lstrcmpiA(renamed, out) == 0) return;
+		for (i = 0; i < g_count; i++)
+			if (lstrcmpiA(g_store[i].key, out) == 0) break;
+		if (i == g_count && !keyTaken(out)) return;
+		makeKeyName(name, out, cch);
+		wsprintfA(number, "_%d", n);
+		if (lstrlenA(out) + lstrlenA(number) < cch) lstrcatA(out, number);
+	}
+}
+
 /* ------------------------------------------------------------------------- */
 /* .dtv export / import                                                      */
 /* ------------------------------------------------------------------------- */
@@ -633,10 +658,24 @@ static void ansiToUtf8(const char *in, char *out, int cch)
 static void utf8ToAnsi(const char *in, char *out, int cch)
 {
 	WCHAR w[MAXNAME * 4];
+	char  back[MAXNAME * 8];
 	int   n = MultiByteToWideChar(CP_UTF8, 0, in, -1, w, MAXNAME * 4);
-	if (n <= 0 || WideCharToMultiByte(CP_ACP, 0, w, -1, out, cch, NULL, NULL) <= 0)
+	if (n <= 0 || WideCharToMultiByte(CP_UTF8, 0, w, n, back, sizeof(back), NULL, NULL) <= 0 ||
+		strcmp(back, in) != 0)
+	{
 		lstrcpynA(out, in, cch);
-	out[cch - 1] = 0;
+		return;
+	}
+	for (n--; n > 0; n--)
+	{
+		int m = WideCharToMultiByte(CP_ACP, 0, w, n, out, cch - 1, NULL, NULL);
+		if (m > 0)
+		{
+			out[m] = 0;
+			return;
+		}
+	}
+	out[0] = 0;
 }
 
 static BOOL exportDtv(const VOICEREC *v, const char *path)
@@ -879,6 +918,7 @@ typedef struct
 	BOOL     done;
 	BOOL     saved;
 	char     original[MAXNAME];
+	char     originalKey[MAXNAME + 16];
 	int      originalBase;
 	VOICEREC rec;
 } EDITOR;
@@ -1109,17 +1149,13 @@ static void editorOk(HWND hwnd)
 				  g_ed.rec.name);
 		if (!ask(hwnd, text)) return;
 	}
-	makeKeyName(g_ed.rec.name, g_ed.rec.key, sizeof(g_ed.rec.key));
+	chooseKey(g_ed.rec.name, g_ed.isNew ? NULL : g_ed.originalKey, g_ed.rec.key, sizeof(g_ed.rec.key));
 
 	if (!saveVoice(hwnd, &g_ed.rec)) return;
 	/* Renaming: drop the old token after the new one is written. */
-	if (!g_ed.isNew && g_ed.original[0] != 0 &&
-		lstrcmpiA(g_ed.original, g_ed.rec.name) != 0)
-	{
-		char oldKey[MAXNAME + 16];
-		makeKeyName(g_ed.original, oldKey, sizeof(oldKey));
-		if (lstrcmpiA(oldKey, g_ed.rec.key) != 0) storeDelete(oldKey);
-	}
+	if (!g_ed.isNew && g_ed.originalKey[0] != 0 &&
+		lstrcmpiA(g_ed.originalKey, g_ed.rec.key) != 0)
+		storeDelete(g_ed.originalKey);
 	g_ed.saved = TRUE;
 	g_ed.done  = TRUE;
 	DestroyWindow(hwnd);
@@ -1190,6 +1226,7 @@ static BOOL runEditor(HWND owner, const VOICEREC *existing)
 		g_ed.isNew = FALSE;
 		g_ed.originalBase = existing->base;
 		lstrcpynA(g_ed.original, existing->name, sizeof(g_ed.original));
+		lstrcpynA(g_ed.originalKey, existing->key, sizeof(g_ed.originalKey));
 	}
 	else
 	{
@@ -1284,7 +1321,12 @@ static BOOL pickFile(HWND owner, BOOL save, const char *suggest, char *path, int
 	ZeroMemory(path, cch);
 	if (suggest != NULL)
 	{
-		lstrcpynA(path, suggest, cch);
+		WCHAR w[MAXNAME * 2];
+		int i, n = MultiByteToWideChar(CP_ACP, 0, suggest, -1, w, MAXNAME * 2);
+		for (i = 0; i < n - 1; i++)
+			if (w[i] < 32 || (w[i] < 128 && strchr("\\/:*?\"<>|", (char)w[i]))) w[i] = '_';
+		if (n <= 0 || WideCharToMultiByte(CP_ACP, 0, w, -1, path, cch - 4, NULL, NULL) <= 0)
+			lstrcpynA(path, "voice", cch - 4);
 		lstrcatA(path, ".dtv");
 	}
 	ZeroMemory(&ofn, sizeof(ofn));
@@ -1358,6 +1400,7 @@ static void mainImport(HWND hwnd)
 		wsprintfA(text, "A custom voice named %s already exists. Overwrite it?", rec.name);
 		if (!ask(hwnd, text)) return;
 	}
+	chooseKey(rec.name, NULL, rec.key, sizeof(rec.key));
 	if (!saveVoice(hwnd, &rec)) return;
 	mainRefresh(hwnd, rec.name);
 }
